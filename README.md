@@ -186,3 +186,4 @@ same per-track snapshots to send only what changed.
 - **Collaboration** is for trusted local networks: there is no authentication or encryption, undo is per machine and
   can undo collaborators' edits, and simultaneous edits to the same track keep the later one.
 - **HUI** mapping covers faders, strip buttons, V-pots, banks and transport; HUI's scribble strips and other zones are not used.
+# juce_daw
