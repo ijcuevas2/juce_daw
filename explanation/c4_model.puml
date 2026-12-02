@@ -1,0 +1,125 @@
+' C4 model of JuceDAW, three levels: System Context, Container, Component.
+' Compile:  ./build_c4_pdf.sh   (PlantUML -> SVG -> PDF)
+
+@startuml JuceDAW-C4-1-Context
+!include <C4/C4_Context>
+LAYOUT_WITH_LEGEND()
+title JuceDAW - Level 1: System Context
+
+Person(musician, "Musician / Producer", "Composes, records, mixes and exports music")
+Person(collaborator, "Collaborator", "Another musician on the same local network")
+
+System(juceDaw, "JuceDAW", "Desktop digital audio workstation (C++20, JUCE 8.0.9)")
+
+System_Ext(audioHw, "Audio & MIDI hardware", "Sound cards and MIDI controllers via ALSA / JACK / CoreAudio / WASAPI / ASIO")
+System_Ext(surface, "Control surface", "Mackie Control or HUI device (motor faders, V-pots, LCD)")
+System_Ext(plugins, "Third-party plugins", "VST3, LV2, CLAP (and AudioUnit on macOS)")
+System_Ext(ffmpeg, "ffmpeg / ffprobe", "Command-line tools for video decoding, thumbnails and muxing")
+System_Ext(lame, "lame", "Optional MP3 encoder")
+System_Ext(link, "Ableton Link peers", "Other Link-enabled apps (tempo / phase / start-stop)")
+System_Ext(fs, "File system", "Projects (.jdaw), audio, MIDI, MusicXML, video, presets, settings")
+
+Rel(musician, juceDaw, "Edits, records, mixes, exports", "Mouse, keyboard, GUI")
+Rel(collaborator, juceDaw, "Edits the same project live", "via their own JuceDAW")
+Rel(juceDaw, audioHw, "Plays / records audio, sends & receives MIDI and MIDI clock")
+Rel(juceDaw, surface, "Faders, buttons, meters, LCD text", "MIDI (Mackie / HUI)")
+Rel(juceDaw, plugins, "Hosts, in process or sandboxed")
+Rel(juceDaw, ffmpeg, "Spawns for video features", "Child process, pipes")
+Rel(juceDaw, lame, "Spawns for MP3 export", "Child process")
+Rel(juceDaw, link, "Syncs tempo & phase", "UDP multicast (opt-in build)")
+Rel(juceDaw, fs, "Reads / writes")
+@enduml
+
+@startuml JuceDAW-C4-2-Container
+!include <C4/C4_Container>
+LAYOUT_WITH_LEGEND()
+title JuceDAW - Level 2: Containers
+
+Person(musician, "Musician / Producer")
+Person(collaborator, "Collaborator")
+
+System_Boundary(sys, "JuceDAW") {
+  Container(app, "JuceDAW desktop app", "C++20 / JUCE, single executable", "GUI, project model, real-time audio engine, plugin host, script console. Also has headless command-line modes: self-test, export, demo and tutorial recording")
+  Container(scanner, "Plugin scanner worker", "Same executable, child process", "Scans plugin files out of process, so a crashing plugin cannot take the DAW down")
+  Container(sandbox, "Sandboxed plugin worker", "Same executable, child process", "Runs one plugin per process; audio exchanged through shared memory; restartable after a crash")
+  ContainerDb(projectFiles, "Project & asset files", ".jdaw XML, WAV/AIFF/FLAC, autosave, templates, user presets", "Persistent state on disk")
+  ContainerDb(settings, "User settings", "JUCE PropertiesFile", "Shortcuts, theme, recent files, plugin list, collaboration defaults")
+}
+
+System_Ext(peerDaw, "Peer JuceDAW", "A collaborator's instance")
+System_Ext(audioHw, "Audio & MIDI hardware")
+System_Ext(surface, "Control surface", "Mackie / HUI")
+System_Ext(plugins, "Third-party plugins", "VST3 / LV2 / CLAP / AU")
+System_Ext(ffmpeg, "ffmpeg / ffprobe")
+System_Ext(link, "Ableton Link peers")
+
+Rel(musician, app, "Uses", "GUI")
+Rel(collaborator, peerDaw, "Uses")
+Rel_R(app, peerDaw, "Per-track deltas, presence, file transfer", "TCP (InterprocessConnection)")
+Rel(app, scanner, "Starts, receives scan results", "ChildProcessCoordinator")
+Rel(app, sandbox, "Audio / MIDI blocks, params, state", "Shared memory + IPC")
+Rel(scanner, plugins, "Loads to inspect")
+Rel(sandbox, plugins, "Loads and runs")
+Rel(app, plugins, "Loads and runs in process")
+Rel(app, projectFiles, "Load / save / autosave / export")
+Rel(app, settings, "Reads / writes")
+Rel(app, audioHw, "Audio I/O, MIDI I/O, MIDI clock")
+Rel(app, surface, "Mackie / HUI", "MIDI")
+Rel(app, ffmpeg, "Probe, decode frames, thumbnails, mux", "Child process")
+Rel(app, link, "Tempo / phase", "UDP")
+@enduml
+
+@startuml JuceDAW-C4-3-Component
+!include <C4/C4_Component>
+LAYOUT_WITH_LEGEND()
+title JuceDAW - Level 3: Components of the desktop app
+
+Container_Boundary(app, "JuceDAW desktop app") {
+  Component(main, "Main / MainComponent", "Main.cpp, MainComponent.*", "App start-up, command-line modes, window layout, menus, commands, file handling, render jobs")
+  Component(ui, "UI views", "Source/UI/*", "Arrangement, Piano Roll, Mixer, Devices, Transport, Session, Score, Video, Collab, Browser, History, Script console")
+  Component(daw, "Daw context", "Daw.*", "Shared context: selection, clipboard, grid, delta-based undo history, automation recording, MIDI learn, autosave, themes")
+  Component(model, "Project model", "Model.*", "Project / Track / Clip / Note / CC, tempo & signature map, markers, routing graph, automation lanes, XML persistence, immutable RenderSnapshot")
+  Component(asset, "Asset cache", "Asset.*", "Audio file cache, peaks, WSOLA stretch, pitch shift, reverse, transient detection, disk streaming")
+  Component(engine, "Audio engine", "AudioEngine.*", "Device callback, transport, block rendering, buses / sends, PDC, master chain, metronome, recording, MIDI clock, offline export")
+  Component(renderPool, "Render pool", "RenderPool.h", "Worker threads rendering independent tracks in parallel")
+  Component(dsp, "DSP & instruments", "DSP.h, Instruments.h, MidiFx.h, MidiTools.h", "Synth, sampler, drum machine, EQ, compressor, effects, limiter, loudness meter; scale / chord / arp; quantize")
+  Component(pluginHost, "Plugin host", "PluginHost.*, ClapHost.*", "VST3 / LV2 / AU via JUCE; CLAP as a custom juce::AudioPluginFormat; editor windows")
+  Component(sandboxC, "Plugin sandbox client", "PluginSandbox.*", "Out-of-process scanning and sandboxed plugin instances")
+  Component(surfaceC, "Control surface", "ControlSurface.*", "Mackie Control / HUI protocol")
+  Component(collab, "Collaboration", "Collaboration.*", "LAN sessions: per-track deltas, id ranges per peer, file transfer, presence")
+  Component(video, "Video", "Video.*", "ffprobe / ffmpeg wrapper: probe, streaming frame decoder, thumbnails, audio extract, mux")
+  Component(linkSync, "Link sync", "LinkSync.h", "Ableton Link (no-op unless built with the SDK)")
+  Component(notation, "Notation", "Notation.*", "MIDI clip -> notation model -> MusicXML")
+  Component(demo, "Demo driver", "DemoDriver.*", "Scripted UI automation; records frames + engine audio to MP4; narrated tutorial")
+  Component(selftest, "Self-test", "SelfTest.cpp", "juce::UnitTest suite incl. offline render regressions")
+}
+
+ContainerDb(files, "Project & asset files")
+Container(workers, "Worker processes", "Scanner / sandbox")
+System_Ext(hw, "Audio & MIDI hardware")
+System_Ext(peer, "Peer JuceDAW")
+System_Ext(ffmpeg, "ffmpeg / ffprobe")
+System_Ext(plugins, "Third-party plugins")
+
+Rel(main, ui, "Creates & lays out")
+Rel(ui, daw, "Edits through")
+Rel(daw, model, "Owns, mutates (message thread only)")
+Rel(model, engine, "Publishes RenderSnapshot", "Lock-free hazard pointer")
+Rel(engine, renderPool, "Dispatches tracks per graph level")
+Rel(engine, dsp, "Processes")
+Rel(engine, pluginHost, "Processes inserts")
+Rel(engine, asset, "Reads audio")
+Rel(engine, hw, "Audio callback")
+Rel(pluginHost, plugins, "Loads")
+Rel(pluginHost, sandboxC, "Out-of-process instances")
+Rel(sandboxC, workers, "Shared memory + IPC")
+Rel(surfaceC, daw, "Maps faders / buttons to")
+Rel(collab, daw, "Applies remote deltas")
+Rel(collab, peer, "TCP")
+Rel(video, ffmpeg, "Child process")
+Rel(linkSync, engine, "Tempo / phase")
+Rel(ui, notation, "Score view")
+Rel(model, files, "XML persistence")
+Rel(demo, main, "Injects input, captures frames")
+Rel(selftest, engine, "Offline renders")
+@enduml

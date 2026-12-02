@@ -1,0 +1,350 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{accent}{HTML}{1168BD}
+\definecolor{codebg}{HTML}{F4F6F8}
+\titleformat{\section}{\Large\bfseries\color{accent}}{\thesection}{0.8em}{}
+\titleformat{\subsection}{\large\bfseries}{\thesubsection}{0.8em}{}
+
+\lstset{basicstyle=\ttfamily\small, backgroundcolor=\color{codebg}, frame=single, rulecolor=\color{codebg},
+        breaklines=true, columns=fullflexible, keepspaces=true, showstringspaces=false}
+
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{JuceDAW --- Development Process}
+\rhead{\thepage}
+\setlength{\headheight}{14pt}
+\setlist{itemsep=2pt, topsep=4pt}
+
+\newcommand{\code}[1]{\texttt{#1}}
+\setlength{\emergencystretch}{3em}
+
+\title{\textbf{JuceDAW}\\[4pt]\large How a Digital Audio Workstation Was Built with the JUCE Framework}
+\author{Development write-up}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+\thispagestyle{empty}
+
+\begin{abstract}
+\noindent
+JuceDAW is a desktop digital audio workstation (DAW) written in C++20 on JUCE~8.0.9. It has about 23{,}000
+lines of code in 55 source files. This document describes how the project was developed. The work was done
+iteratively, in AI-assisted pair-programming sessions where Claude Code wrote and verified the code and a human
+directed it. It covers the phases of the work, the architectural decisions, the problems in the build
+environment and how they were worked around, the verification strategy, and the scripted demo and tutorial videos.
+The C4 architecture diagrams that go with this write-up are in \code{c4\_model.puml} and \code{c4\_model.pdf};
+they are also reproduced in Section~\ref{sec:architecture}.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+%-----------------------------------------------------------------------------
+\section{Overview}
+
+The project grew out of a sequence of short, high-level requests. Each one widened its scope:
+
+\begin{enumerate}
+  \item \emph{``Generate an entire DAW using the JUCE framework.''} This produced the core application.
+  \item \emph{``List all the ways the DAW could be extended.''} This produced a catalogue of extensions.
+  \item \emph{``Implement everything you mentioned''}, followed by \emph{``implement the rest''}. Together
+        these completed the catalogue.
+  \item \emph{``Use UI automation to create a demo''}, \emph{``video-record it''} and \emph{``make an engaging
+        track''}. These produced a self-driving, recorded presentation.
+  \item \emph{``Create a video that teaches me how to recreate the track''}. This produced a slow, narrated,
+        subtitled tutorial.
+  \item Developer convenience: \code{build.sh}, \code{run.sh} and \code{build\_and\_run.sh}.
+\end{enumerate}
+
+\begin{center}
+\begin{tikzpicture}[node distance=0.4cm, box/.style={draw=accent, fill=accent!8, rounded corners, align=center,
+                    minimum width=2.2cm, minimum height=1.1cm, font=\small}, >={Stealth}]
+  \node[box] (a) {Core\\DAW};
+  \node[box, right=of a] (b) {Extension\\catalogue};
+  \node[box, right=of b] (c) {Extensions\\implemented};
+  \node[box, right=of c] (d) {Automated\\demo video};
+  \node[box, right=of d] (e) {Narrated\\tutorial};
+  \draw[->, thick, accent] (a) -- (b);
+  \draw[->, thick, accent] (b) -- (c);
+  \draw[->, thick, accent] (c) -- (d);
+  \draw[->, thick, accent] (d) -- (e);
+\end{tikzpicture}
+\end{center}
+
+Every phase followed the same loop. First the scope and the constraints were decided. Then the code was written,
+built, and checked headlessly with the self-test suite and offline renders, plus screenshots and video frames
+where needed. Finally the results were reported honestly, including what had not been verified.
+
+%-----------------------------------------------------------------------------
+\section{Technology choices}
+
+\noindent\begin{tabularx}{\textwidth}{@{}lX@{}}
+\toprule
+\textbf{Choice} & \textbf{Reason} \\
+\midrule
+JUCE 8.0.9 & Cross-platform audio devices, plugin hosting (VST3/LV2/AU), GUI, and IPC in one framework. \\
+C++20 & Standard for real-time audio; \code{std::atomic}, designated initialisers and lambdas keep the code compact. \\
+CMake (\code{FetchContent}) & JUCE and the CLAP headers download automatically. A local checkout can be used
+                              instead with \code{-DJUCE\_DIR} / \code{-DCLAP\_DIR}. \\
+Optional SDKs & Ableton Link is opt-in (\code{-DJUCEDAW\_WITH\_LINK=ON}) because it is GPLv2 unless licensed.
+                ASIO is enabled through \code{-DASIO\_SDK\_DIR}. \\
+External tools at run time & \code{ffmpeg}/\code{ffprobe} (video) and \code{lame} (MP3) are run as child
+                             processes, not linked, which keeps licensing and the build simple. \\
+\bottomrule
+\end{tabularx}
+
+%-----------------------------------------------------------------------------
+\section{Phase 1 --- the core DAW}
+
+The first build had the full vertical slice of a DAW:
+
+\begin{itemize}
+  \item \textbf{Model} (\code{Model.*}): project, tracks, clips, notes, CC data, a tempo and time-signature
+        map, markers, automation lanes with a parameter registry, a routing graph, and XML persistence
+        (\code{.jdaw}).
+  \item \textbf{Engine} (\code{AudioEngine.*}): the device callback, transport, block rendering, buses and sends,
+        the master chain (limiter, meters, analyser, EBU~R128 loudness), metronome and count-in, recording, and
+        offline export through the \emph{same} \code{render()} path.
+  \item \textbf{Sound} (\code{DSP.h}, \code{Instruments.h}, \code{MidiFx.h}): a polyphonic synth with unison,
+        envelopes and an LFO; a sampler; a 16-pad drum machine; filter, EQ, compressor, distortion, chorus,
+        delay and reverb; scale, chord and arpeggiator MIDI effects.
+  \item \textbf{UI} (\code{Source/UI}): arrangement, piano roll, mixer, device panel, transport bar, browser,
+        undo history, export dialog, and a JavaScript console.
+\end{itemize}
+
+\subsection{Key design decision: a lock-free audio thread}
+Only the message thread changes the model. After every edit the model publishes an immutable
+\code{RenderSnapshot}, which holds value copies of the clips, lanes and routing. The audio thread picks it up
+through a hazard pointer. The audio callback therefore never takes a lock or allocates memory, so a GUI edit can
+never cause an audio dropout. Parameters are plain atomics. Tracks on the same level of the routing graph render
+in parallel on a worker pool (\code{RenderPool.h}).
+
+\subsection{Key design decision: delta-based undo}
+Each undo step stores the project header plus per-track XML, and shares the tracks that did not change with the
+previous step. Undo rebuilds only the tracks that differ, so live plugin instances survive. This same mechanism
+later became the network protocol for collaboration.
+
+%-----------------------------------------------------------------------------
+\section{Phase 2 --- cataloguing and implementing extensions}
+
+Next came a structured list of ways to extend the DAW. It was then implemented in two passes. The first pass
+covered the ``classic DAW'' features. The second pass (\emph{``implement the rest''}) covered the
+infrastructure-heavy items:
+
+\noindent\begin{tabularx}{\textwidth}{@{}lX@{}}
+\toprule
+\textbf{Extension} & \textbf{Implementation notes} \\
+\midrule
+CLAP hosting & \code{ClapHost.*} implements CLAP as a custom \code{juce::AudioPluginFormat}: audio and note
+               ports, parameters, state, GUI embedding (XEmbed on Linux), timers and file descriptors. A tiny
+               test plugin (\code{tests/clap\_test\_plugin.cpp}) is built next to the app. \\
+Plugin sandbox & \code{PluginSandbox.*} re-launches the same executable as a worker. Scanning always runs out
+                 of process. Any plugin can also \emph{run} sandboxed, with audio exchanged through shared
+                 memory; a crash leaves it silent and restartable instead of killing the DAW. \\
+Control surfaces & \code{ControlSurface.*}: Mackie Control and HUI, with motor faders, V-pots, buttons/LEDs,
+                   meters, LCD, timecode, banks and transport. \\
+Collaboration & \code{Collaboration.*}: LAN sessions over \code{juce::InterprocessConnection}. It sends
+                per-track deltas (reusing the undo snapshots), gives each peer its own id range, transfers
+                missing audio files, and shows presence (who is connected and where their playhead is). \\
+Video & \code{Video.*} wraps \code{ffprobe}/\code{ffmpeg}: probing, a streaming frame decoder, thumbnails,
+        audio extraction and muxing the mix back into the video. \\
+MPE & Per-note pitch, pressure and timbre stored on each note; recorded, edited in piano-roll lanes, played on
+      member channels, and imported from and exported to MIDI files. \\
+Session view & A clip launcher with quantised launching, and \emph{Send to Session Slot} from the arrangement. \\
+Sync & MIDI clock in and out; Ableton Link behind a build option (\code{LinkSync.h} is a no-op without it). \\
+CI & A GitHub Actions matrix for Ubuntu, macOS and Windows; Linux runs the self-test under \code{xvfb-run}. \\
+\bottomrule
+\end{tabularx}
+
+%-----------------------------------------------------------------------------
+\section{Working in a constrained build environment}
+
+The development machine (Ubuntu, GCC~15, CMake~4.3) had \emph{no sudo access} and was missing several
+development packages. Rather than give up on features, each gap was worked around inside a session scratch
+directory:
+
+\begin{itemize}
+  \item \textbf{No ALSA headers.} CMake turns ALSA off when its headers are missing, which would leave the app
+        with no live audio. The \code{libasound2-dev} package was fetched with \code{apt download} and
+        unpacked locally, its \code{alsa.pc} prefix was rewritten, and it was passed in through
+        \code{PKG\_CONFIG\_PATH} and include and linker flags.
+  \item \textbf{GCC~15 quirk.} \code{juce::jmin<juce::int64>} instantiates \code{SIMDRegister<long long>}
+        when \code{juce\_dsp} is included, and the build fails. \code{std::min} is used instead.
+  \item \textbf{No display server.} The GUI could not be inspected on a normal display. An \code{Xvfb} binary
+        was unpacked from its \code{.deb} the same way, which gave a private 1920$\times$1080 virtual display
+        for screenshots and video recording.
+  \item \textbf{SDKs.} The CLAP headers and Ableton Link (with its ASIO-standalone submodule) were
+        \code{git clone}d and passed as \code{-DCLAP\_DIR} / \code{-DLINK\_DIR}.
+\end{itemize}
+
+The project itself has no hard dependency on any of this: on a normal machine the README's
+\code{apt install} line and \code{./build.sh} are enough.
+
+%-----------------------------------------------------------------------------
+\section{Verification strategy}
+
+A DAW is hard to test by clicking around, especially without a screen or speakers, so verification was mostly
+built into the executable:
+
+\begin{itemize}
+  \item \textbf{\code{JuceDAW --selftest}}: a \code{juce::UnitTest} suite with two test classes and 32 test
+        groups. It covers the model, DSP, routing and delay compensation, \emph{offline render regressions},
+        MPE, the CLAP host (in process and sandboxed, including a \emph{deliberate crash} on note~0 of the test
+        plugin), control-surface messages, video, collaboration over TCP, and Link. It is also registered with
+        \code{ctest}.
+  \item \textbf{\code{JuceDAW --export out.wav [song.jdaw]}}: a headless render, used to check output by
+        analysis (loudness, peaks).
+  \item \textbf{Screenshots} of each tab on the virtual display, to check layout and drawing.
+  \item \textbf{Video frame sampling} for the recorded demo and tutorial. Frames from each section were
+        extracted and inspected.
+\end{itemize}
+
+Honest reporting was part of the process: the final reports list what was \emph{not} verified. That includes
+macOS/Windows builds, AudioUnit, ASIO, real third-party CLAP plugins, hardware control surfaces, and listening
+to the audio by ear.
+
+%-----------------------------------------------------------------------------
+\section{Phase 3 --- the self-driving demo video}
+
+The request was a demo made with UI automation, recorded as an impressive presentation. No UI-automation tool
+(such as \code{xdotool}) was available, so the automation was built \emph{into} the app as
+\code{DemoDriver}:
+
+\begin{itemize}
+  \item \textbf{Input injection.} Mouse, keyboard and menu events are delivered through the window's
+        \code{ComponentPeer}, exactly as the operating system would deliver them. The DAW is therefore driven
+        through its real UI code paths.
+  \item \textbf{Frame composition.} Each video frame is rendered from the main window and any open pop-ups,
+        and an animated cursor, captions and key-press badges are drawn on top.
+  \item \textbf{Lock-step audio.} At 30\,fps the driver pulls exactly 1600 samples (48\,kHz) per frame
+        straight from the engine. Audio and video therefore cannot drift, and no sound card is needed.
+  \item \textbf{Encoding.} Frames and audio are piped to \code{ffmpeg} (H.264 + AAC, 1080p).
+\end{itemize}
+
+The driver builds a 20-bar, 124\,BPM track from an empty project: drums, an off-beat bass, and a pad, arpeggio
+and lead written through the script console. It then adds presets, delay and reverb, a filter-cutoff
+automation sweep and a mix. The finished song is saved as \code{demo/JuceDAW-demo.jdaw} and rendered to
+\code{demo/JuceDAW-demo-track.wav}.
+
+%-----------------------------------------------------------------------------
+\section{Phase 4 --- the narrated tutorial}
+
+The tutorial reuses the demo driver in a new \code{Tutorial} mode that teaches the same track slowly:
+
+\begin{itemize}
+  \item \textbf{Script once, use twice.} The lesson is a single C++ script. \code{--tutorial-script} dumps its
+        71 narration lines to a text file, and \code{--tutorial} records the lesson.
+  \item \textbf{Voice.} One clip per line is synthesised by \code{tools/tts\_lines.py}, using Piper TTS
+        with the \code{en\_US-lessac-high} voice. Piper runs locally, so no text leaves the machine.
+  \item \textbf{Mixing.} The driver mixes each clip into the recorded audio and \emph{ducks} the music to 30\%
+        while the narrator speaks. It waits for each clip to finish before moving on, so the pacing follows the
+        voice.
+  \item \textbf{Accessibility.} Subtitles are burned into the picture, muxed as a selectable \code{mov\_text}
+        track, and written as an \code{.srt} file. A step label, pulsing highlights on controls before they
+        are used, and a 1.7$\times$ slower cursor make it easy to follow.
+\end{itemize}
+
+\subsection{Bugs found by making the tutorial}
+Watching sampled frames of the tutorial exposed two problems:
+
+\begin{enumerate}
+  \item \textbf{Missing bass notes in the original demo.} The piano roll shows only about 14 rows at a time.
+        The low bass notes (D$\flat$, E$\flat$) were outside the visible area, so the automated clicks missed
+        them, and the demo's bassline had only 30 of its 48 notes. \emph{Fix:} scroll the piano roll to each
+        bar's notes before drawing them. Both the demo and the tutorial were re-recorded, and they now build the
+        identical 426-note song.
+  \item \textbf{Inverted drum mode.} The tutorial clicked a Drum Mode toggle, but the piano roll already switches
+        drum mode on automatically for drum-machine tracks. The click therefore turned it \emph{off} for drums
+        and \emph{on} for the bass. \emph{Fix:} remove the clicks and narrate the automatic behaviour instead.
+\end{enumerate}
+
+This shows a useful side effect of the approach: a scripted, recorded walkthrough is also an end-to-end test of
+the UI.
+
+%-----------------------------------------------------------------------------
+\section{Developer scripts}
+
+\noindent\begin{tabularx}{\textwidth}{@{}lX@{}}
+\toprule
+\code{./build.sh} & Configures \code{build/} if needed, then builds the Release configuration in parallel. \\
+\code{./run.sh [args]} & Starts the DAW, and builds it first if the binary is missing. Arguments go to the app. \\
+\code{./build\_and\_run.sh} & Builds, and starts the app only if the build succeeded. \\
+\code{tools/record\_demo.sh} & Records the demo video on a private Xvfb display. \\
+\code{tools/record\_tutorial.sh} & Dumps the narration, synthesises the voice, and records the tutorial. \\
+\bottomrule
+\end{tabularx}
+
+\begin{lstlisting}[language=bash]
+./build_and_run.sh              # build, then start the DAW
+./run.sh --selftest             # run the test suite
+./run.sh --export song.wav      # headless render of the built-in demo song
+\end{lstlisting}
+
+%-----------------------------------------------------------------------------
+\section{Architecture (C4 model)}
+\label{sec:architecture}
+
+The C4 model describes the system at increasing zoom levels. The source is \code{c4\_model.puml}, written with the
+C4-PlantUML standard library. Figures~\ref{fig:c4-context}--\ref{fig:c4-component} are the compiled diagrams.
+
+\begin{figure}[p]
+  \centering
+  \includegraphics[width=\textwidth,page=1]{c4_model.pdf}
+  \caption{Level~1 --- System context: JuceDAW, its users and the external systems it talks to.}
+  \label{fig:c4-context}
+  \vspace{1.5em}
+  \includegraphics[width=\textwidth,page=2]{c4_model.pdf}
+  \caption{Level~2 --- Containers: the desktop app, its worker processes, and persistent storage.}
+  \label{fig:c4-container}
+\end{figure}
+
+\begin{figure}[p]
+  \centering
+  \includegraphics[height=0.9\textheight,page=3]{c4_model.pdf}
+  \caption{Level~3 --- Components of the desktop app.}
+  \label{fig:c4-component}
+\end{figure}
+
+\subsection*{Signal flow per audio block}
+The engine splits each block at loop and tempo-change boundaries and renders clips into their tracks. Tracks are
+then processed in dependency order:
+
+\begin{center}
+\small MIDI effects $\rightarrow$ instrument $\rightarrow$ plugin inserts $\rightarrow$ built-in effects
+$\rightarrow$ pre-fader sends $\rightarrow$ fader/pan $\rightarrow$ post-fader sends $\rightarrow$ delay
+compensation $\rightarrow$ bus or master
+\end{center}
+
+%-----------------------------------------------------------------------------
+\section{Known limitations and next steps}
+
+\begin{itemize}
+  \item The macOS and Windows builds, AudioUnit, ASIO and the CI workflow have not been run yet.
+  \item No real third-party CLAP plugins or hardware control surfaces have been tried. The tests use a bundled
+        plugin and simulated surface messages.
+  \item Collaboration assumes a trusted LAN: there is no authentication or encryption, and when two people edit
+        the same track at once, the later edit wins.
+  \item The demo and tutorial audio were checked by analysis (loudness, peaks), not by listening.
+\end{itemize}
+
+Natural next steps are to run the CI matrix, test with popular commercial plugins, add authentication and
+encryption to collaboration, and gather feedback from people listening to the demo and tutorial.
+
+\end{document}
